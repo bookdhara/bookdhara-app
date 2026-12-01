@@ -8,6 +8,7 @@ import '../orders/orders_api.dart';
 import '../theme.dart';
 import '../widgets/busy_button.dart';
 import 'order_detail_screen.dart';
+import '../payments/pay_flow.dart';
 
 /// Choose pickup or delivery, use credits, add an address, and pay (test mode for now).
 class CheckoutScreen extends StatefulWidget {
@@ -84,8 +85,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               ),
       );
       if (!mounted) return;
+      var paid = order.payment == null;
+      if (!paid) {
+        paid = await payForOrder(context, widget.orders, order) != null;
+        if (!mounted) return;
+      }
       await Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
-        builder: (_) => OrderDetailScreen(orders: widget.orders, orderId: order.id, justPlaced: true),
+        builder: (_) => OrderDetailScreen(orders: widget.orders, orderId: order.id, justPlaced: paid),
       ));
     } on ApiException catch (e) {
       setState(() => _error = e.message);
@@ -198,6 +204,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   if (q.creditsUsed > 0) _row('Credits used', '−₹${q.creditsUsed}', highlight: true),
                   if (q.shippingFee > 0) _row('Delivery', '₹${q.shippingFee}'),
                   _row('Platform fee', '₹${q.platformFee}'),
+                  if (q.paymentFee > 0) _row('Payment fee', '₹${q.paymentFee}'),
                   const Divider(height: 20),
                   _row('You pay', '₹${q.cashToPay}', bold: true),
                 ]),
@@ -212,6 +219,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               ),
             ]),
             const SizedBox(height: 8),
+            if (q != null && q.paymentFee > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text('The payment fee covers the payment company\'s charge (about 2% + GST).',
+                    style: TextStyle(fontSize: 12, color: context.pal.muted)),
+              ),
+            if (q != null && !q.payOnline)
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(

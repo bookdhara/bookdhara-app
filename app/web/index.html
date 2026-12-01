@@ -78,6 +78,49 @@
       }).catch(function () {});
     }
   </script>
+  <!-- Razorpay's payment window (only used when someone pays). -->
+  <script src="https://checkout.razorpay.com/v1/checkout.js" async></script>
+  <script>
+    // Called from Dart (lib/payments/razorpay_checkout_web.dart).
+    window.bookdharaPay = {
+      open: function (keyId, orderId, amountPaise, name, email, description, onSuccess, onDismiss, onFail) {
+        function go() {
+          var finished = false;
+          var rzp = new Razorpay({
+            key: keyId,
+            order_id: orderId,
+            amount: amountPaise,
+            currency: 'INR',
+            name: 'BookDhara',
+            description: description,
+            prefill: { name: name, email: email },
+            theme: { color: '#0B6B5D' },
+            handler: function (r) {
+              finished = true;
+              onSuccess(r.razorpay_payment_id, r.razorpay_order_id, r.razorpay_signature);
+            },
+            // Razorpay keeps its window open after a failed try so the buyer can retry there.
+            // We only report back once they close it.
+            modal: { ondismiss: function () {
+              if (finished) return;
+              if (failure) onFail(failure); else onDismiss();
+            } }
+          });
+          var failure = null;
+          rzp.on('payment.failed', function (r) {
+            failure = (r && r.error && r.error.description) || 'The payment failed.';
+          });
+          rzp.open();
+        }
+        if (window.Razorpay) { go(); return; }
+        var tries = 0;
+        var t = setInterval(function () {
+          if (window.Razorpay) { clearInterval(t); go(); }
+          else if (++tries > 100) { clearInterval(t); onFail("Couldn't load the payment window. Please try again."); }
+        }, 100);
+      }
+    };
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

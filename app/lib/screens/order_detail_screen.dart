@@ -6,6 +6,7 @@ import '../orders/order_models.dart';
 import '../orders/orders_api.dart';
 import '../theme.dart';
 import 'chat_screen.dart';
+import '../payments/pay_flow.dart';
 import '../safety/safety_actions.dart';
 import '../safety/safety_api.dart';
 import '../widgets/book_cover.dart';
@@ -111,11 +112,35 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     _load();
   }
 
+  Future<void> _payNow(OrderView o) async {
+    setState(() => _busy = true);
+    final updated = await payForOrder(context, widget.orders, o);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (updated != null) {
+      _load();
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paid! The seller has been told.')));
+    }
+  }
+
   Widget _body(BuildContext context, OrderView o) {
     final textTheme = Theme.of(context).textTheme;
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
+        if (o.canPay) ...[
+          _Banner(
+            color: context.pal.accentTint,
+            text: 'Payment pending. The book is held for you for about 20 minutes; '
+                "after that it goes back on sale.",
+          ),
+          FilledButton.icon(
+            onPressed: _busy ? null : () => _payNow(o),
+            icon: const Icon(Icons.lock_outline),
+            label: Text('Pay ₹${o.cashPaid} securely'),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (widget.justPlaced && o.status == OrderStatus.placed)
           _Banner(
             color: context.pal.primaryTint,
@@ -269,6 +294,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             if (o.creditsUsed > 0) _row(context, 'Credits used', '−₹${o.creditsUsed}'),
             if (o.shippingFee > 0) _row(context, 'Delivery', '₹${o.shippingFee}'),
             _row(context, 'Platform fee', '₹${o.platformFee}'),
+            if (o.paymentFee > 0) _row(context, 'Payment fee', '₹${o.paymentFee}'),
             const Divider(height: 16),
             _row(context, o.isBuyer ? 'You paid' : 'Buyer paid', '₹${o.cashPaid}${o.testPayment ? ' (test)' : ''}', bold: true),
             if (!o.isBuyer && o.sellerPayoutAmount != null)
@@ -280,6 +306,26 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         if (o.cancelReason != null) ...[
           const SizedBox(height: 12),
           _Banner(color: context.pal.accentTint, text: o.cancelReason!),
+        ],
+        if (o.isBuyer && o.refundStatus != null) ...[
+          const SizedBox(height: 12),
+          _Banner(
+            color: context.pal.primaryTint,
+            text: switch (o.refundStatus) {
+              'DONE' => 'Refunded ₹${o.cashPaid} to your original payment method. Banks usually show it within 5–7 working days.',
+              'FAILED' => "Your refund of ₹${o.cashPaid} hit a problem. We're on it and will retry; write to bookdhara.in@gmail.com if it doesn't arrive.",
+              _ => 'Refund of ₹${o.cashPaid} started. Banks usually show it within 5–7 working days.',
+            },
+          ),
+        ],
+        if (!o.isBuyer && o.payoutStatus != null) ...[
+          const SizedBox(height: 12),
+          _Banner(
+            color: context.pal.primaryTint,
+            text: o.payoutStatus == 'PAID'
+                ? '₹${o.sellerPayoutAmount} sent to your UPI ID${o.payoutPaidAt == null ? '' : ' on ${o.payoutPaidAt!.day}/${o.payoutPaidAt!.month}'}.'
+                : "We'll send ₹${o.sellerPayoutAmount} to your UPI ID soon. Make sure it's added in Profile > Payout UPI ID.",
+          ),
         ],
         if (o.canCancel) ...[
           const SizedBox(height: 20),
@@ -335,7 +381,9 @@ class _Steps extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (order.status == OrderStatus.cancelled) return const SizedBox.shrink();
+    if (order.status == OrderStatus.cancelled || order.status == OrderStatus.awaitingPayment) {
+      return const SizedBox.shrink();
+    }
     final steps = order.isPickup
         ? ['Order placed', 'Meet and hand over', 'Completed']
         : ['Order placed', 'Shipped', 'Delivered'];
@@ -344,6 +392,7 @@ class _Steps extends StatelessWidget {
       OrderStatus.shipped => 1,
       OrderStatus.completed => 2,
       OrderStatus.cancelled => -1,
+      OrderStatus.awaitingPayment => -1,
     };
     return Column(children: [
       for (var i = 0; i < steps.length; i++)

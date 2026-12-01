@@ -26,7 +26,9 @@ class Quote {
         platformFee = (j['platformFee'] as num).toInt(),
         cashToPay = (j['cashToPay'] as num).toInt(),
         creditBalance = (j['creditBalance'] as num).toInt(),
-        maxCredits = (j['maxCredits'] as num).toInt();
+        maxCredits = (j['maxCredits'] as num).toInt(),
+        paymentFee = (j['paymentFee'] as num?)?.toInt() ?? 0,
+        payOnline = j['payOnline'] as bool? ?? false;
 
   final int bookPrice;
   final int creditsUsed;
@@ -35,9 +37,34 @@ class Quote {
   final int cashToPay;
   final int creditBalance;
   final int maxCredits;
+
+  /// Covers the payment gateway's cut. 0 when nothing is paid online.
+  final int paymentFee;
+  final bool payOnline;
+}
+
+/// What Razorpay Checkout needs to open.
+class PaymentInfo {
+  PaymentInfo.fromJson(Map<String, dynamic> j)
+      : keyId = j['keyId'] as String,
+        razorpayOrderId = j['razorpayOrderId'] as String,
+        amountPaise = (j['amountPaise'] as num).toInt(),
+        currency = j['currency'] as String? ?? 'INR',
+        buyerName = j['buyerName'] as String?,
+        buyerEmail = j['buyerEmail'] as String?,
+        description = j['description'] as String?;
+
+  final String keyId;
+  final String razorpayOrderId;
+  final int amountPaise;
+  final String currency;
+  final String? buyerName;
+  final String? buyerEmail;
+  final String? description;
 }
 
 enum OrderStatus {
+  awaitingPayment('AWAITING_PAYMENT', 'Waiting for payment'),
   placed('PLACED', 'Placed'),
   shipped('SHIPPED', 'On the way'),
   completed('COMPLETED', 'Completed'),
@@ -84,12 +111,28 @@ class OrderView {
         canCancel = (j['actions'] as Map<String, dynamic>)['canCancel'] as bool,
         createdAt = DateTime.parse(j['createdAt'] as String).toLocal(),
         unreadMessages = (j['unreadMessages'] as num?)?.toInt() ?? 0,
-        otherUserId = (j['otherUserId'] as num?)?.toInt();
+        otherUserId = (j['otherUserId'] as num?)?.toInt(),
+        paymentFee = (j['paymentFee'] as num?)?.toInt() ?? 0,
+        payment = j['payment'] == null ? null : PaymentInfo.fromJson(j['payment'] as Map<String, dynamic>),
+        canPay = (j['actions'] as Map<String, dynamic>)['canPay'] as bool? ?? false,
+        refundStatus = j['refundStatus'] as String?,
+        payoutStatus = j['payoutStatus'] as String?,
+        payoutPaidAt = j['payoutPaidAt'] == null ? null : DateTime.parse(j['payoutPaidAt'] as String).toLocal();
 
   final int id;
   final OrderStatus status;
   final int unreadMessages;
   final int? otherUserId;
+  final int paymentFee;
+  final PaymentInfo? payment;
+  final bool canPay;
+
+  /// PENDING, DONE or FAILED when a paid order was cancelled.
+  final String? refundStatus;
+
+  /// Seller only: PENDING or PAID for cash payouts after a paid order.
+  final String? payoutStatus;
+  final DateTime? payoutPaidAt;
   final bool isPickup;
   final bool isBuyer;
   final int bookId;

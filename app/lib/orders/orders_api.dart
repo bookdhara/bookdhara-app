@@ -42,6 +42,17 @@ class OrdersApi {
   Future<OrderView> handover(int id, String code) async =>
       OrderView.fromJson(await api.post('/api/orders/$id/handover', {'code': code}));
 
+  /// Payment details again, to retry paying an order that is still waiting.
+  Future<OrderView> pay(int id) async => OrderView.fromJson(await api.post('/api/orders/$id/pay', {}));
+
+  /// Sends what Razorpay Checkout returned; the server verifies it before the order counts as paid.
+  Future<OrderView> confirmPayment(int id, {required String orderId, required String paymentId, required String signature}) async =>
+      OrderView.fromJson(await api.post('/api/orders/$id/payment', {
+        'razorpayOrderId': orderId,
+        'razorpayPaymentId': paymentId,
+        'razorpaySignature': signature,
+      }));
+
   Future<OrderView> cancel(int id, String? reason) async =>
       OrderView.fromJson(await api.post('/api/orders/$id/cancel', {'reason': reason}));
 
