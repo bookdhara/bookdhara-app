@@ -81,8 +81,15 @@ jobs:
 
       # Signed with Flutter's built-in debug key: fine for testing, not for the Play Store
       # (that needs our own upload key, kept as a GitHub secret).
+      # Maven Central sometimes answers "429 Too Many Requests" to shared CI machines: retry a few times.
       - name: Build APK
-        run: flutter build apk --release
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --release && exit 0
+            echo "Build attempt $attempt failed; retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
+          exit 1
 
       - uses: actions/upload-artifact@v7
         with:
