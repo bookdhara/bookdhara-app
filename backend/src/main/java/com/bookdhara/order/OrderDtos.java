@@ -32,8 +32,20 @@ public final class OrderDtos {
             @Valid Address address) {
     }
 
+    /** payOnline: the buyer pays cashToPay through Razorpay (paymentFee covers the gateway's cut). */
     public record Quote(int bookPrice, int creditsUsed, int shippingFee, int platformFee, int cashToPay,
-                        long creditBalance, int maxCredits) {
+                        long creditBalance, int maxCredits, int paymentFee, boolean payOnline) {
+    }
+
+    /** What the app needs to open Razorpay Checkout. Only for the buyer, while payment is pending. */
+    public record PaymentInfo(String keyId, String razorpayOrderId, long amountPaise, String currency,
+                              String buyerName, String buyerEmail, String description) {
+    }
+
+    /** What Razorpay Checkout hands the app after a successful payment. */
+    public record PaymentResult(@NotBlank @Size(max = 40) String razorpayOrderId,
+                                @NotBlank @Size(max = 40) String razorpayPaymentId,
+                                @NotBlank @Size(max = 128) String razorpaySignature) {
     }
 
     public record ShipRequest(@Size(max = 200) String trackingNote) {
@@ -49,7 +61,8 @@ public final class OrderDtos {
     }
 
     /** What each side may do next. The app shows only these buttons. */
-    public record Actions(boolean canShip, boolean canConfirmReceived, boolean canEnterHandoverCode, boolean canCancel) {
+    public record Actions(boolean canShip, boolean canConfirmReceived, boolean canEnterHandoverCode, boolean canCancel,
+                          boolean canPay) {
     }
 
     public record OrderView(
@@ -65,6 +78,14 @@ public final class OrderDtos {
             /* Chat messages from the other person I haven't read yet. */
             long unreadMessages,
             /* The other person's id, for "Report" and "Block". */
-            Long otherUserId) {
+            Long otherUserId,
+            int paymentFee,
+            /* Buyer only, while waiting for payment. */
+            PaymentInfo payment,
+            /* For cancelled paid orders: PENDING, DONE or FAILED. */
+            Order.RefundStatus refundStatus,
+            /* Seller only, for cash payouts after a paid order: PENDING or PAID. */
+            Order.PayoutStatus payoutStatus,
+            Instant payoutPaidAt) {
     }
 }

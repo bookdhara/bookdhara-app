@@ -77,6 +77,19 @@ public class OrderController {
         return service.handover(id, userId, request.code());
     }
 
+    /** Payment details again, to retry paying an order that is still waiting. */
+    @PostMapping("/{id}/pay")
+    public OrderView pay(@AuthenticationPrincipal Long userId, @PathVariable Long id) {
+        return service.paymentDetails(id, userId);
+    }
+
+    /** What Razorpay Checkout returned after paying. Verified on the server before the order counts as paid. */
+    @PostMapping("/{id}/payment")
+    public OrderView confirmPayment(@AuthenticationPrincipal Long userId, @PathVariable Long id,
+                                    @Valid @RequestBody OrderDtos.PaymentResult result) {
+        return service.confirmPayment(id, userId, result);
+    }
+
     @PostMapping("/{id}/cancel")
     public OrderView cancel(@AuthenticationPrincipal Long userId, @PathVariable Long id,
                             @Valid @RequestBody(required = false) CancelRequest request) {

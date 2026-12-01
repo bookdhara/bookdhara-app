@@ -16,6 +16,8 @@ import com.bookdhara.order.OrderDtos.Actions;
 import com.bookdhara.order.OrderDtos.Address;
 import com.bookdhara.order.OrderDtos.BookInfo;
 import com.bookdhara.order.OrderDtos.OrderView;
+import com.bookdhara.order.OrderDtos.PaymentInfo;
+import com.bookdhara.order.OrderDtos.PaymentResult;
 import com.bookdhara.order.OrderDtos.PlaceOrderRequest;
 import com.bookdhara.order.OrderDtos.Quote;
 import com.bookdhara.user.User;
@@ -55,11 +57,19 @@ public class OrderService {
     private final ApplicationEventPublisher events;
     private final OrderMessageRepository messages;
     private final com.bookdhara.safety.BlockService blocks;
+    private final com.bookdhara.payment.RazorpayProperties razorpay;
+    private final com.bookdhara.payment.RazorpayApi gateway;
+    private final com.bookdhara.payment.PaymentProperties payments;
     private final SecureRandom random = new SecureRandom();
 
     public OrderService(OrderRepository orders, BookRepository books, BookPhotoRepository photos,
                         UserRepository users, WalletService wallet, Clock clock, ApplicationEventPublisher events,
-                        OrderMessageRepository messages, com.bookdhara.safety.BlockService blocks) {
+                        OrderMessageRepository messages, com.bookdhara.safety.BlockService blocks,
+                        com.bookdhara.payment.RazorpayProperties razorpay, com.bookdhara.payment.RazorpayApi gateway,
+                        com.bookdhara.payment.PaymentProperties payments) {
+        this.razorpay = razorpay;
+        this.gateway = gateway;
+        this.payments = payments;
         this.orders = orders;
         this.books = books;
         this.photos = photos;
@@ -104,8 +114,11 @@ public class OrderService {
         int credits = Math.max(0, Math.min(creditsWanted, maxCredits));
         int shipping = method == DeliveryMethod.SHIPPING ? SHIPPING_FEE : 0;
         int fee = platformFee(method);
-        return new Quote(book.getPrice(), credits, shipping, fee, book.getPrice() - credits + shipping + fee,
-                balance, maxCredits);
+        int base = book.getPrice() - credits + shipping + fee;
+        boolean online = payOnline(base);
+        int paymentFee = online ? payments.feeFor(base) : 0;
+        return new Quote(book.getPrice(), credits, shipping, fee, base + paymentFee, balance, maxCredits,
+                paymentFee, online);
     }
 
     @Transactional
@@ -142,8 +155,11 @@ public class OrderService {
 
         Instant now = clock.instant();
         String code = r.method() == DeliveryMethod.PICKUP ? String.format("%04d", random.nextInt(10_000)) : null;
-        Order order = new Order(book, buyer, r.method(), r.creditsToUse(),
-                r.method() == DeliveryMethod.SHIPPING ? SHIPPING_FEE : 0, platformFee(r.method()),
+        int shipping = r.method() == DeliveryMethod.SHIPPING ? SHIPPING_FEE : 0;
+        int base = book.getPrice() - r.creditsToUse() + shipping + platformFee(r.method());
+        boolean online = payOnline(base);
+        Order order = new Order(book, buyer, r.method(), r.creditsToUse(), shipping, platformFee(r.method()),
+                online ? payments.feeFor(base) : 0, online,
                 book.getPayout(), BookService.payoutAmount(book.getPrice(), book.getPayout()), code, now);
         if (r.method() == DeliveryMethod.SHIPPING) {
             Address a = r.address();
@@ -152,14 +168,20 @@ public class OrderService {
         order = orders.save(order);
         book.changeStatus(Status.RESERVED, now);
         wallet.record(buyerId, -r.creditsToUse(), Kind.PURCHASE, order.getId(), "Bought " + book.getTitle());
-        tell(OrderEvent.Type.NEW_ORDER, order, book.getSeller(), buyer, null);
+        if (online) {
+            // The book stays reserved while the buyer pays. The seller hears about it only once it's paid.
+            order.attachGatewayOrder(gateway.createOrder(paise(order), "bookdhara_order_" + order.getId()));
+        } else {
+            tell(OrderEvent.Type.NEW_ORDER, order, book.getSeller(), buyer, null);
+        }
         return view(order, buyerId);
     }
 
     @Transactional(readOnly = true)
     public List<OrderView> mine(Long userId, String role) {
         List<Order> list = "selling".equalsIgnoreCase(role)
-                ? orders.findBySellerIdOrderByCreatedAtDesc(userId)
+                ? orders.findBySellerIdOrderByCreatedAtDesc(userId).stream()
+                        .filter(o -> o.getStatus() != Order.Status.AWAITING_PAYMENT).toList()
                 : orders.findByBuyerIdOrderByCreatedAtDesc(userId);
         Map<Long, String> covers = coverUrls(list.stream().map(o -> o.getBook().getId()).toList());
         return list.stream().map(o -> view(o, userId, covers)).toList();
@@ -217,6 +239,10 @@ public class OrderService {
     @Transactional
     public OrderView cancel(Long orderId, Long userId, String reason) {
         Order o = loadFor(orderId, userId);
+        if (o.getStatus() == Order.Status.AWAITING_PAYMENT) {
+            releaseUnpaid(o, "Cancelled by buyer before paying");
+            return view(o, userId);
+        }
         if (o.getStatus() != Order.Status.PLACED) {
             throw new ApiException(HttpStatus.CONFLICT, "CANT_CANCEL",
                     o.getStatus() == Order.Status.SHIPPED
@@ -232,6 +258,9 @@ public class OrderService {
         o.getBook().changeStatus(Status.AVAILABLE, now);
         wallet.record(o.getBuyer().getId(), o.getCreditsUsed(), Kind.REFUND, o.getId(),
                 "Refund for " + o.getBook().getTitle());
+        if (o.isPaidOnline()) {
+            refund(o, o.getRazorpayPaymentId());
+        }
         return view(o, userId);
     }
 
@@ -253,7 +282,170 @@ public class OrderService {
         if (!o.getBuyer().getId().equals(userId) && !o.getSeller().getId().equals(userId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found");
         }
+        // Until it's paid, the order is the buyer's alone.
+        if (o.getStatus() == Order.Status.AWAITING_PAYMENT && !o.isBuyer(userId)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found");
+        }
         return o;
+    }
+
+    private boolean payOnline(int amount) {
+        return razorpay.enabled() && amount > 0;
+    }
+
+    static long paise(Order o) {
+        return o.getCashPaid() * 100L;
+    }
+
+    // ---------------- Online payment ----------------
+
+    /**
+     * Called with what Razorpay Checkout returned. We never trust it on its own: the signature must match
+     * our secret, and Razorpay itself must confirm the payment, for this order, for exactly this amount.
+     */
+    @Transactional
+    public OrderView confirmPayment(Long orderId, Long buyerId, PaymentResult r) {
+        Order o = orders.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found"));
+        if (!o.isBuyer(buyerId)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found");
+        }
+        if (o.getStatus() != Order.Status.AWAITING_PAYMENT) {
+            if (r.razorpayPaymentId().equals(o.getRazorpayPaymentId())) {
+                return view(o, buyerId); // Already confirmed (e.g. by the webhook). Same answer again.
+            }
+            throw new ApiException(HttpStatus.CONFLICT, "NOT_AWAITING_PAYMENT", "This order isn't waiting for payment.");
+        }
+        if (!r.razorpayOrderId().equals(o.getRazorpayOrderId())
+                || !com.bookdhara.payment.RazorpaySignatures.checkoutValid(
+                        o.getRazorpayOrderId(), r.razorpayPaymentId(), r.razorpaySignature(), razorpay.keySecret())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PAYMENT_INVALID", "We couldn't verify this payment.");
+        }
+        var payment = gateway.fetchPayment(r.razorpayPaymentId());
+        settle(o, payment);
+        if (o.getStatus() != Order.Status.PLACED) {
+            throw new ApiException(HttpStatus.PAYMENT_REQUIRED, "PAYMENT_NOT_COMPLETE",
+                    "The payment didn't go through. You haven't been charged; please try again.");
+        }
+        return view(o, buyerId);
+    }
+
+    /** Payment details again, to retry paying an order that is still waiting. */
+    @Transactional(readOnly = true)
+    public OrderView paymentDetails(Long orderId, Long buyerId) {
+        Order o = loadFor(orderId, buyerId);
+        if (o.getStatus() != Order.Status.AWAITING_PAYMENT || !o.isBuyer(buyerId)) {
+            throw new ApiException(HttpStatus.CONFLICT, "NOT_AWAITING_PAYMENT", "This order isn't waiting for payment.");
+        }
+        return view(o, buyerId);
+    }
+
+    /**
+     * Applies a payment Razorpay reported (checkout, webhook or our own check). Marks the order paid only
+     * if it is for this order and the exact amount; captures it if needed. Safe to call more than once.
+     */
+    void settle(Order o, com.bookdhara.payment.RazorpayApi.GatewayPayment p) {
+        if (p == null || !o.getRazorpayOrderId().equals(p.orderId()) || p.amountPaise() != paise(o)
+                || !"INR".equalsIgnoreCase(p.currency())) {
+            return;
+        }
+        if (p.authorized()) {
+            p = gateway.capture(p.id(), paise(o));
+        }
+        if (!p.captured()) {
+            return;
+        }
+        Instant now = clock.instant();
+        if (o.getStatus() == Order.Status.AWAITING_PAYMENT) {
+            o.markPaid(p.id(), now);
+            tell(OrderEvent.Type.NEW_ORDER, o, o.getSeller(), o.getBuyer(), null);
+        } else if (o.getStatus() == Order.Status.CANCELLED && o.getRefundId() == null) {
+            // Paid after we gave up waiting: give the money back.
+            refund(o, p.id());
+        }
+    }
+
+    /** Webhook: Razorpay says a payment was captured. */
+    @Transactional
+    public void onPaymentCaptured(com.bookdhara.payment.RazorpayApi.GatewayPayment p) {
+        if (p.orderId() == null) {
+            return;
+        }
+        orders.findByRazorpayOrderIdForUpdate(p.orderId()).ifPresent(o -> settle(o, p));
+    }
+
+    /** Webhook: a refund finished. */
+    @Transactional
+    public void onRefundProcessed(String refundId) {
+        orders.findByRefundId(refundId).ifPresent(o -> o.refundFinished(clock.instant()));
+    }
+
+    /** Cancels orders nobody paid for, after checking with Razorpay that no payment slipped through. */
+    @Transactional
+    public int expireUnpaid() {
+        Instant cutoff = clock.instant().minus(java.time.Duration.ofMinutes(Math.max(payments.unpaidMinutes(), 5)));
+        int expired = 0;
+        for (Order stale : orders.findByStatusAndCreatedAtBefore(Order.Status.AWAITING_PAYMENT, cutoff)) {
+            Order o = orders.findByIdForUpdate(stale.getId()).orElse(null);
+            if (o == null || o.getStatus() != Order.Status.AWAITING_PAYMENT) {
+                continue;
+            }
+            try {
+                if (o.getRazorpayOrderId() != null) {
+                    for (var p : gateway.paymentsOfOrder(o.getRazorpayOrderId())) {
+                        settle(o, p);
+                    }
+                }
+            } catch (ApiException e) {
+                continue; // Razorpay unreachable: decide next time rather than guess.
+            }
+            if (o.getStatus() == Order.Status.AWAITING_PAYMENT) {
+                releaseUnpaid(o, "Payment not completed in time");
+                expired++;
+            }
+        }
+        return expired;
+    }
+
+    private void releaseUnpaid(Order o, String reason) {
+        Instant now = clock.instant();
+        o.cancel(reason, now);
+        o.getBook().changeStatus(Status.AVAILABLE, now);
+        wallet.record(o.getBuyer().getId(), o.getCreditsUsed(), Kind.REFUND, o.getId(), "Refund for " + o.getBook().getTitle());
+    }
+
+    /** Starts a full refund to the buyer. If Razorpay is down, the team sees it as FAILED and retries. */
+    private void refund(Order o, String paymentId) {
+        Instant now = clock.instant();
+        try {
+            var r = gateway.refund(paymentId, paise(o));
+            o.refundStarted(paymentId, r.id(), "processed".equals(r.status()) ? Order.RefundStatus.DONE
+                    : Order.RefundStatus.PENDING, now);
+        } catch (ApiException e) {
+            o.refundStarted(paymentId, null, Order.RefundStatus.FAILED, now);
+        }
+    }
+
+    /** Admin: try a failed refund again. */
+    @Transactional
+    public void retryRefund(Long orderId) {
+        Order o = orders.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found"));
+        if (o.getRefundStatus() != Order.RefundStatus.FAILED || o.getRazorpayPaymentId() == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "NO_FAILED_REFUND", "This order has no failed refund.");
+        }
+        refund(o, o.getRazorpayPaymentId());
+    }
+
+    /** Admin: the team sent the seller's money by UPI. */
+    @Transactional
+    public void markPayoutSent(Long orderId, String reference) {
+        Order o = orders.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found"));
+        if (o.getPayoutStatus() != Order.PayoutStatus.PENDING) {
+            throw new ApiException(HttpStatus.CONFLICT, "NO_PENDING_PAYOUT", "Nothing to pay out on this order.");
+        }
+        o.payoutSent(reference == null || reference.isBlank() ? null : reference.strip(), clock.instant());
     }
 
     private static void requireSeller(Order o, Long userId) {
@@ -278,11 +470,17 @@ public class OrderService {
         Book b = o.getBook();
         Address address = o.getShipAddress() == null ? null
                 : new Address(o.getShipName(), o.getShipPhone(), o.getShipAddress(), o.getShipCity(), o.getShipPincode());
+        boolean awaiting = o.getStatus() == Order.Status.AWAITING_PAYMENT;
         Actions actions = new Actions(
                 !buyer && !pickup && o.getStatus() == Order.Status.PLACED,
                 buyer && !pickup && o.isOpen(),
                 !buyer && pickup && o.getStatus() == Order.Status.PLACED,
-                o.getStatus() == Order.Status.PLACED);
+                o.getStatus() == Order.Status.PLACED || (buyer && awaiting),
+                buyer && awaiting);
+        PaymentInfo payment = buyer && awaiting && o.getRazorpayOrderId() != null
+                ? new PaymentInfo(razorpay.keyId(), o.getRazorpayOrderId(), paise(o), "INR",
+                        o.getBuyer().getName(), o.getBuyer().getEmail(), b.getTitle())
+                : null;
         return new OrderView(o.getId(), o.getStatus(), o.getDeliveryMethod(), buyer ? "BUYER" : "SELLER",
                 new BookInfo(b.getId(), b.getTitle(), b.getAuthor(), covers.get(b.getId())),
                 o.getBuyer().getName(), o.getSeller().getName(), b.getCity(),
@@ -291,7 +489,10 @@ public class OrderService {
                 buyer && pickup && o.getStatus() == Order.Status.PLACED ? o.getHandoverCode() : null,
                 buyer ? null : o.getSellerPayout(), buyer ? null : o.getSellerPayoutAmount(),
                 address, o.getTrackingNote(), o.getCancelReason(), actions, o.getCreatedAt(), o.getCompletedAt(),
-                unread(o, userId), buyer ? o.getSeller().getId() : o.getBuyer().getId());
+                unread(o, userId), buyer ? o.getSeller().getId() : o.getBuyer().getId(),
+                o.getPaymentFee(), payment, o.getRefundStatus(),
+                buyer || o.getPayoutStatus() == Order.PayoutStatus.NONE ? null : o.getPayoutStatus(),
+                buyer ? null : o.getPayoutPaidAt());
     }
 
     private long unread(Order o, Long userId) {

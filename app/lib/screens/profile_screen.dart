@@ -12,6 +12,62 @@ import 'my_listings_screen.dart';
 import 'my_orders_screen.dart';
 import 'wallet_screen.dart';
 import 'blocked_users_screen.dart';
+import 'saved_books_screen.dart';
+import 'book_alerts_screen.dart';
+import '../admin/team_tools_screen.dart';
+
+Future<void> _editUpi(BuildContext context, AuthStore auth) async {
+  final controller = TextEditingController(text: auth.user?.upiId ?? '');
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (ctx) {
+      String? error;
+      var busy = false;
+      return StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Payout UPI ID'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('When you sell a book for cash, we send the money here. Find it in your UPI app (GPay, PhonePe, Paytm…).'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              keyboardType: TextInputType.emailAddress,
+              decoration: InputDecoration(labelText: 'UPI ID', hintText: 'name@okhdfcbank', errorText: error),
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setLocal(() {
+                        busy = true;
+                        error = null;
+                      });
+                      try {
+                        await auth.saveUpiId(controller.text);
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      } on ApiException catch (e) {
+                        setLocal(() {
+                          busy = false;
+                          error = e.message;
+                        });
+                      }
+                    },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+  controller.dispose();
+  if (saved == true && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('UPI ID saved.')));
+  }
+}
 
 /// Asks twice (typing DELETE) because this can't be undone.
 Future<void> _deleteAccount(BuildContext context, AuthStore auth) async {
@@ -121,12 +177,37 @@ class ProfileScreen extends StatelessWidget {
                 )),
               ),
               ListTile(
+                leading: const Icon(Icons.payments_outlined),
+                title: const Text('Payout UPI ID'),
+                subtitle: Text(user?.upiId ?? 'Add it to get paid for books you sell'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _editUpi(context, auth),
+              ),
+              TeamToolsTile(api: books.api),
+              ListTile(
                 leading: const Icon(Icons.account_balance_wallet_outlined),
                 title: const Text('Wallet'),
                 subtitle: const Text('Credits and earnings'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
                   builder: (_) => WalletScreen(orders: OrdersApi(books.api)),
+                )),
+              ),
+              ListTile(
+                leading: const Icon(Icons.favorite_border),
+                title: const Text('Saved books'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => SavedBooksScreen(books: books),
+                )),
+              ),
+              ListTile(
+                leading: const Icon(Icons.notifications_none),
+                title: const Text('Book alerts'),
+                subtitle: const Text("Get an email when a book you want is listed"),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => BookAlertsScreen(books: books),
                 )),
               ),
               const SizedBox(height: 8),

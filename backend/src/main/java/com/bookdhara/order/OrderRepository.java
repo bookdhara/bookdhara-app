@@ -6,12 +6,29 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 public interface OrderRepository extends JpaRepository<Order, Long> {
 
     List<Order> findByBuyerIdOrderByCreatedAtDesc(Long buyerId);
 
     List<Order> findBySellerIdOrderByCreatedAtDesc(Long sellerId);
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("SELECT o FROM Order o WHERE o.id = :id")
+    Optional<Order> findByIdForUpdate(@org.springframework.data.repository.query.Param("id") Long id);
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("SELECT o FROM Order o WHERE o.razorpayOrderId = :rzpOrderId")
+    Optional<Order> findByRazorpayOrderIdForUpdate(@org.springframework.data.repository.query.Param("rzpOrderId") String rzpOrderId);
+
+    Optional<Order> findByRefundId(String refundId);
+
+    List<Order> findByStatusAndCreatedAtBefore(Order.Status status, java.time.Instant before);
+
+    List<Order> findByPayoutStatusOrderByCompletedAtAsc(Order.PayoutStatus status);
+
+    List<Order> findByRefundStatusOrderByUpdatedAtAsc(Order.RefundStatus status);
 
     boolean existsByBuyerIdAndStatusIn(Long buyerId, java.util.Collection<Order.Status> statuses);
 

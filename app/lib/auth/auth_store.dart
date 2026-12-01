@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api/api_client.dart';
 
 class AppUser {
-  AppUser({required this.id, this.email, this.phone, this.name, this.hasPassword = false});
+  AppUser({required this.id, this.email, this.phone, this.name, this.hasPassword = false, this.upiId});
 
   factory AppUser.fromJson(Map<String, dynamic> json) => AppUser(
         id: (json['id'] as num).toInt(),
@@ -14,6 +14,7 @@ class AppUser {
         phone: json['phone'] as String?,
         name: json['name'] as String?,
         hasPassword: json['hasPassword'] as bool? ?? false,
+        upiId: json['upiId'] as String?,
       );
 
   final int id;
@@ -22,8 +23,11 @@ class AppUser {
   final String? name;
   final bool hasPassword;
 
+  /// Where cash payouts are sent.
+  final String? upiId;
+
   Map<String, dynamic> toJson() =>
-      {'id': id, 'email': email, 'phone': phone, 'name': name, 'hasPassword': hasPassword};
+      {'id': id, 'email': email, 'phone': phone, 'name': name, 'hasPassword': hasPassword, 'upiId': upiId};
 
   bool get needsProfile => name == null || name!.trim().isEmpty;
 }
@@ -155,6 +159,14 @@ class AuthStore extends ChangeNotifier {
   /// Updates the name, and the phone too when given ('' removes it).
   Future<void> saveProfile({required String name, String? phone}) async {
     user = AppUser.fromJson(await api.patch('/api/me', {'name': name.trim(), if (phone != null) 'phone': phone}));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_userKey, jsonEncode(user!.toJson()));
+    notifyListeners();
+  }
+
+  /// Sets (or with an empty string, removes) the UPI ID that cash payouts go to.
+  Future<void> saveUpiId(String upiId) async {
+    user = AppUser.fromJson(await api.put('/api/me/upi', {'upiId': upiId.trim()}));
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_userKey, jsonEncode(user!.toJson()));
     notifyListeners();
