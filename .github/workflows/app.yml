@@ -46,6 +46,50 @@ jobs:
         with:
           path: app/build/web
 
+  # An installable Android app (APK) for testing on phones. Download it from the run's "Artifacts".
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fill in standard Android project files
+        run: |
+          flutter create --platforms=android --project-name bookdhara --org com.bookdhara .
+          rm -f test/widget_test.dart
+          # Release builds need internet permission to reach our server (debug builds add it on their own).
+          manifest=android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' "$manifest" || \
+            sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' "$manifest"
+          # Show "BookDhara" under the icon instead of the project name.
+          sed -i 's#android:label="bookdhara"#android:label="BookDhara"#' "$manifest"
+          grep -n 'INTERNET\|android:label' "$manifest"
+
+      - run: flutter pub get
+
+      # Signed with Flutter's built-in debug key: fine for testing, not for the Play Store
+      # (that needs our own upload key, kept as a GitHub secret).
+      - name: Build APK
+        run: flutter build apk --release
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bookdhara-android-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
+
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
