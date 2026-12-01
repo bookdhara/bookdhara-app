@@ -45,6 +45,9 @@ public class User {
     @Column(name = "google_sub", unique = true, length = 255)
     private String googleSub;
 
+    @Column(name = "upi_id", length = 60)
+    private String upiId;
+
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
@@ -114,6 +117,14 @@ public class User {
         }
     }
 
+    public String getUpiId() {
+        return upiId;
+    }
+
+    public void setUpiId(String upiId) {
+        this.upiId = upiId;
+    }
+
     public boolean isDeleted() {
         return deletedAt != null;
     }
@@ -122,6 +133,7 @@ public class User {
     public void deleteAccount(Instant now) {
         this.email = null;
         this.phone = null;
+        this.upiId = null;
         this.name = "Deleted user";
         this.passwordHash = null;
         this.googleSub = null;

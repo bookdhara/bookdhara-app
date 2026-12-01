@@ -30,5 +30,12 @@ bookdhara:
     login-attempts: 1000
   google:
     client-id: ""
+  razorpay:
+    key-id: ""
+    key-secret: ""
+    webhook-secret: ""
+  payments:
+    fee-bps: 236
+    unpaid-minutes: 20
   cors:
     allowed-origins: http://localhost:3000

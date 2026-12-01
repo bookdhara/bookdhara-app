@@ -44,6 +44,15 @@ bookdhara:
     brevo-api-key: ${BREVO_API_KEY:}
     sender-email: ${BREVO_SENDER_EMAIL:bookdhara.in@gmail.com}
     sender-name: BookDhara
+  razorpay:
+    # Test keys start with rzp_test_. The secrets live only in Render's environment.
+    key-id: ${RAZORPAY_KEY_ID:}
+    key-secret: ${RAZORPAY_KEY_SECRET:}
+    webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
+  payments:
+    # Payment fee added at checkout to cover the gateway (236 = 2.36%). 0 = BookDhara absorbs it.
+    fee-bps: ${PAYMENT_FEE_BPS:236}
+    unpaid-minutes: 20
   admin:
     # The BookDhara team (comma separated): report alerts go here.
     emails: ${ADMIN_EMAILS:bookdhara.in@gmail.com}

@@ -23,11 +23,19 @@ public class Order {
 
     public enum DeliveryMethod { PICKUP, SHIPPING }
 
-    /** PLACED -> (SHIPPED, delivery only) -> COMPLETED, or CANCELLED before completion. */
-    public enum Status { PLACED, SHIPPED, COMPLETED, CANCELLED }
+    /**
+     * AWAITING_PAYMENT (online payment not done yet) -> PLACED -> (SHIPPED, delivery only) -> COMPLETED,
+     * or CANCELLED before completion.
+     */
+    public enum Status { AWAITING_PAYMENT, PLACED, SHIPPED, COMPLETED, CANCELLED }
 
-    /** TEST until a real payment gateway is connected. */
-    public enum PaymentMode { TEST }
+    /** TEST: no real money (gateway not set up, or nothing to pay). RAZORPAY: paid online. */
+    public enum PaymentMode { TEST, RAZORPAY }
+
+    public enum RefundStatus { PENDING, DONE, FAILED }
+
+    /** Cash owed to the seller after a paid order completes; the team pays it by UPI and marks it PAID. */
+    public enum PayoutStatus { NONE, PENDING, PAID }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -112,6 +120,35 @@ public class Order {
     @Column(name = "completed_at")
     private Instant completedAt;
 
+    @Column(name = "payment_fee", nullable = false)
+    private int paymentFee;
+
+    @Column(name = "razorpay_order_id", length = 40)
+    private String razorpayOrderId;
+
+    @Column(name = "razorpay_payment_id", length = 40)
+    private String razorpayPaymentId;
+
+    @Column(name = "paid_at")
+    private Instant paidAt;
+
+    @Column(name = "refund_id", length = 40)
+    private String refundId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "refund_status", length = 10)
+    private RefundStatus refundStatus;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "payout_status", nullable = false, length = 10)
+    private PayoutStatus payoutStatus = PayoutStatus.NONE;
+
+    @Column(name = "payout_paid_at")
+    private Instant payoutPaidAt;
+
+    @Column(name = "payout_reference", length = 60)
+    private String payoutReference;
+
     @Column(name = "buyer_read_upto", nullable = false)
     private long buyerReadUpto;
 
@@ -129,18 +166,19 @@ public class Order {
     }
 
     Order(Book book, User buyer, DeliveryMethod method, int creditsUsed, int shippingFee, int platformFee,
-          Payout sellerPayout, int sellerPayoutAmount, String handoverCode, Instant now) {
+          int paymentFee, boolean payOnline, Payout sellerPayout, int sellerPayoutAmount, String handoverCode, Instant now) {
         this.book = book;
         this.buyer = buyer;
         this.seller = book.getSeller();
         this.deliveryMethod = method;
-        this.status = Status.PLACED;
+        this.status = payOnline ? Status.AWAITING_PAYMENT : Status.PLACED;
         this.bookPrice = book.getPrice();
         this.creditsUsed = creditsUsed;
         this.shippingFee = shippingFee;
         this.platformFee = platformFee;
-        this.cashPaid = bookPrice - creditsUsed + shippingFee + platformFee;
-        this.paymentMode = PaymentMode.TEST;
+        this.paymentFee = paymentFee;
+        this.cashPaid = bookPrice - creditsUsed + shippingFee + platformFee + paymentFee;
+        this.paymentMode = payOnline ? PaymentMode.RAZORPAY : PaymentMode.TEST;
         this.sellerPayout = sellerPayout;
         this.sellerPayoutAmount = sellerPayoutAmount;
         this.handoverCode = handoverCode;
@@ -165,6 +203,42 @@ public class Order {
     void complete(Instant now) {
         this.status = Status.COMPLETED;
         this.completedAt = now;
+        this.updatedAt = now;
+        if (paymentMode == PaymentMode.RAZORPAY && sellerPayout == Payout.CASH) {
+            this.payoutStatus = PayoutStatus.PENDING;
+        }
+    }
+
+    void attachGatewayOrder(String razorpayOrderId) {
+        this.razorpayOrderId = razorpayOrderId;
+    }
+
+    void markPaid(String razorpayPaymentId, Instant now) {
+        this.status = Status.PLACED;
+        this.razorpayPaymentId = razorpayPaymentId;
+        this.paidAt = now;
+        this.updatedAt = now;
+    }
+
+    /** A paid order (or a late payment on a cancelled one) is being refunded. */
+    void refundStarted(String paymentId, String refundId, RefundStatus status, Instant now) {
+        if (this.razorpayPaymentId == null) {
+            this.razorpayPaymentId = paymentId;
+        }
+        this.refundId = refundId;
+        this.refundStatus = status;
+        this.updatedAt = now;
+    }
+
+    void refundFinished(Instant now) {
+        this.refundStatus = RefundStatus.DONE;
+        this.updatedAt = now;
+    }
+
+    void payoutSent(String reference, Instant now) {
+        this.payoutStatus = PayoutStatus.PAID;
+        this.payoutReference = reference;
+        this.payoutPaidAt = now;
         this.updatedAt = now;
     }
 
@@ -226,4 +300,14 @@ public class Order {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public Instant getCompletedAt() { return completedAt; }
+    public int getPaymentFee() { return paymentFee; }
+    public String getRazorpayOrderId() { return razorpayOrderId; }
+    public String getRazorpayPaymentId() { return razorpayPaymentId; }
+    public Instant getPaidAt() { return paidAt; }
+    public String getRefundId() { return refundId; }
+    public RefundStatus getRefundStatus() { return refundStatus; }
+    public PayoutStatus getPayoutStatus() { return payoutStatus; }
+    public Instant getPayoutPaidAt() { return payoutPaidAt; }
+    public String getPayoutReference() { return payoutReference; }
+    public boolean isPaidOnline() { return paymentMode == PaymentMode.RAZORPAY && razorpayPaymentId != null; }
 }

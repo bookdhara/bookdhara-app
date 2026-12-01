@@ -38,6 +38,25 @@ public class MeController {
         this.deletion = deletion;
     }
 
+    public record UpiRequest(@jakarta.validation.constraints.Size(max = 60) String upiId) {
+    }
+
+    /** Where cash payouts are sent. Empty removes it. */
+    @org.springframework.web.bind.annotation.PutMapping("/upi")
+    @Transactional
+    public UserResponse setUpi(@AuthenticationPrincipal Long userId, @Valid @RequestBody UpiRequest r) {
+        User user = users.findById(userId)
+                .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "USER_NOT_FOUND", "Please log in again"));
+        String upi = r.upiId() == null ? "" : r.upiId().strip().toLowerCase();
+        if (!upi.isEmpty() && !UPI_ID.matcher(upi).matches()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "BAD_UPI_ID", "That doesn't look like a UPI ID (like name@okhdfcbank).");
+        }
+        user.setUpiId(upi.isEmpty() ? null : upi);
+        return UserResponse.from(user);
+    }
+
+    private static final java.util.regex.Pattern UPI_ID = java.util.regex.Pattern.compile("^[a-z0-9.\\-_]{2,256}@[a-z][a-z0-9]{1,63}$");
+
     /** Permanently deletes the account. The app asks the person to confirm first. */
     @org.springframework.web.bind.annotation.DeleteMapping
     @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.NO_CONTENT)
